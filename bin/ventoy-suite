@@ -1,0 +1,430 @@
+#!/usr/bin/env bash
+# ventoy-suite — Ventoy host toolkit
+set -u
+
+VS_HOME=$(cd "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+VS_LIB="$VS_HOME/lib"
+VS_TPL="$VS_HOME/templates"
+
+. "$VS_LIB/common.sh"
+. "$VS_LIB/config.sh"
+vs_config_init
+for _l in volume release device iso plugins persistence theme report; do
+    . "$VS_LIB/$_l.sh"
+done
+VS_RELEASE_CACHE="$VS_CACHE/releases"
+
+VS_VERBOSE=0
+VS_QUIET=0
+VS_DEBUG=0
+VS_DRY_RUN=0
+VS_YES=0
+VS_FORCE=0
+VS_JSON_OUT=0
+VS_EXPECT_SHA256=
+VS_QEMU_ARGS=()
+ARGS=()
+
+while (($#)); do
+    case "$1" in
+        --root)        VS_ROOT=${2:-}; shift 2 ;;
+        --root=*)      VS_ROOT=${1#*=}; shift ;;
+        --config)      VS_CONFIG=${2:-}; shift 2; vs_config_init ;;
+        --config=*)    VS_CONFIG=${1#*=}; shift; vs_config_init ;;
+        --cache)       VS_CACHE=${2:-}; shift 2; vs_config_init; VS_RELEASE_CACHE="$VS_CACHE/releases" ;;
+        --cache=*)     VS_CACHE=${1#*=}; shift; vs_config_init; VS_RELEASE_CACHE="$VS_CACHE/releases" ;;
+        --release)     VS_RELEASE=${2:-}; VS_QEMU_ARGS+=(--release "${2:-}"); shift 2 ;;
+        --release=*)   VS_RELEASE=${1#*=}; VS_QEMU_ARGS+=(--release "${1#*=}"); shift ;;
+        --mock|--keep) VS_QEMU_ARGS+=("$1"); shift ;;
+        --out|--size-mb|--qemu-bin|--losetup-bin) VS_QEMU_ARGS+=("$1" "${2:-}"); shift 2 ;;
+        --json)        VS_JSON_OUT=1; shift ;;
+        --dry-run)     VS_DRY_RUN=1; shift ;;
+        --yes|-y)      VS_YES=1; shift ;;
+        --force)       VS_FORCE=1; shift ;;
+        --quiet|-q)    VS_QUIET=1; shift ;;
+        --verbose|-v)  VS_VERBOSE=1; shift ;;
+        --debug)       VS_DEBUG=1; VS_VERBOSE=1; shift ;;
+        --version|-V)  printf 'ventoy-suite %s\n' "$VS_VERSION"; exit 0 ;;
+        --help|-h)     ARGS=(help); break ;;
+        --expect)      VS_EXPECT_SHA256=${2:-}; shift 2 ;;
+        --expect=*)    VS_EXPECT_SHA256=${1#*=}; shift ;;
+        *)             ARGS+=("$1"); shift ;;
+    esac
+done
+
+CMD=${ARGS[0]:-help}
+ARGS=("${ARGS[@]:1}")
+
+need_volume() { vs_volume_init; }
+
+usage() {
+    cat <<EOF
+ventoy-suite $VS_VERSION — Ventoy host toolkit
+
+Usage: ventoy-suite [GLOBAL OPTIONS] COMMAND [ARGS]
+
+Global options:
+  --root DIR        Ventoy volume root (mountpoint or synthetic dir)
+  --config FILE     Config file (default ~/.config/ventoy-suite/config)
+  --cache DIR       Release cache (default ~/.cache/ventoy-suite)
+  --release VER     Ventoy version for install/update/plugson (default: auto)
+  --json            JSON output where supported
+  --dry-run         Print destructive/external commands without running them
+  --yes, -y         Skip confirmation prompts
+  --force           Allow mounted/non-removable disks and overwrites
+  --mock, --keep    QEMU harness options (mock mode / keep disk images)
+  --out DIR         QEMU harness results directory
+  --quiet, -q       Errors only
+  --verbose, -v     Verbose messages
+
+Commands:
+  status                      Suite and volume summary
+  diag                        Environment diagnostics
+  list                        List block devices or --volumes
+  release list|latest|fetch|cached
+  install DEV [OPTIONS]       Install Ventoy to a device
+  update DEV                  Update Ventoy on a device
+  check DEV                   Inspect Ventoy info on a device
+  mount DEV                   Mount the Ventoy data partition
+  iso scan|table|hash|verify|dedupe|download|catalog|info
+  config list|get|set|validate|diff|normalize|init
+  control list|keys|get|set   Edit the control array in ventoy.json
+  plugin list|enable|disable|template
+  theme list|install|set
+  persistence list|add|remove|extend
+  plugson [DEV]               Launch VentoyPlugson web configurator
+  inventory [--format csv|json|md]
+  pack install|build|validate|test
+                              Ventoy-side boot plugin pack
+  qemu list|env|build|run|all|report
+                              QEMU boot-test harness
+  help [COMMAND]
+
+Run 'ventoy-suite help COMMAND' for command-specific options.
+EOF
+}
+
+cmd_help() {
+    if [ "${1:-}" = "" ]; then
+        usage
+        return 0
+    fi
+    case "$1" in
+        install) cat <<'EOF'
+install DEV [--version VER] [--gpt|--mbr] [--secure|--no-secure]
+            [--reserve MB] [--label NAME] [--nondestructive]
+            [--force-install] [--yes]
+
+Downloads and verifies the official ventoy-<ver>-linux.tar.gz, then runs
+Ventoy2Disk.sh -i (or -I with --force-install). --gpt adds -g, --secure/-S
+controls Secure Boot, --reserve adds -r MB, --label sets -L NAME,
+--nondestructive adds -n.
+EOF
+        ;;
+        iso) cat <<'EOF'
+iso scan [--hash] [--json]     Classify all images; --hash computes sha256
+iso table                      Human-readable image table
+iso hash [FILE...]             Write <image>.sha256 sidecars
+iso verify [FILE...] [--expect HASH]
+                               Verify sidecars (or explicit hash); exit 1 on mismatch
+iso dedupe [--delete]          Find duplicate images by sha256; --delete keeps shortest path
+iso download URL [SHA256] [DEST]
+                               Download an image into ISO/ with checksum verification
+iso catalog [--apply]          Generate menu_alias/menu_class/menu_tip from images;
+                               --apply merges into ventoy.json (with backup)
+iso info FILE... [--hash]      Probe ISO 9660 volume ID, bootability, family, arch
+EOF
+        ;;
+        persistence) cat <<'EOF'
+persistence list
+persistence add ISO SIZE_MB [LABEL]   Create backend .dat + ventoy.json entry
+persistence remove ISO [--delete-file]
+persistence extend ISO EXTRA_MB       Grow an existing backend
+EOF
+        ;;
+        config) cat <<'EOF'
+config list                    Show all config keys and values
+config get KEY
+config set KEY VALUE
+config init                    Create default config file
+config validate                Validate ventoy.json
+config diff FILE               Diff ventoy.json against FILE
+config normalize               Reformat ventoy.json
+EOF
+        ;;
+        pack) cat <<'EOF'
+pack install --root DIR [--with-examples] [--force]
+                              Install theme, F6 menu, icons, auto-install templates
+pack build [OUT.tar.gz]       Generate PNG assets, validate, build archive
+pack validate                 Validate pack JSON, theme, PNGs, GRUB cfg, XML
+pack test                     Run pack functional tests
+EOF
+        ;;
+        qemu) cat <<'EOF'
+qemu list|env                 List profiles / check QEMU, OVMF, loop prerequisites
+qemu build PROFILE            Build Ventoy disk image for a profile
+qemu run PROFILE              Build, boot under QEMU, assert serial output
+qemu all                      Run every profile and print summary
+qemu report [text|json|junit]
+Global --mock runs the harness with synthetic images and stub QEMU.
+EOF
+        ;;
+        *) printf 'no detailed help for: %s\n' "$1"; usage ;;
+    esac
+}
+
+cmd_install() {
+    _dev=${1:-}
+    [ -n "$_dev" ] || vs_die "usage: install DEV [options]"
+    shift
+    _cmd=-i; _opts=()
+    while (($#)); do
+        case "$1" in
+            --version) VS_RELEASE=${2:-}; shift 2 ;;
+            --gpt) _opts+=(-g); shift ;;
+            --mbr) shift ;;
+            --secure) _opts+=(-s); shift ;;
+            --no-secure) _opts+=(-S); shift ;;
+            --reserve) _opts+=(-r "${2:-}"); shift 2 ;;
+            --label) _opts+=(-L "${2:-}"); shift 2 ;;
+            --nondestructive) _opts+=(-n); shift ;;
+            --force-install) _cmd=-I; shift ;;
+            *) vs_die "unknown install option: $1" ;;
+        esac
+    done
+    _ver=$(vs_release_resolve)
+    [ -n "$_ver" ] || vs_die "cannot resolve Ventoy release; check network or set --release"
+    vs_ask "install Ventoy $_ver to $_dev (ALL DATA ON DEVICE WILL BE LOST)" || vs_die "cancelled"
+    vs_disk_op "$_cmd" "$_dev" "$_ver" "${_opts[@]}"
+    vs_ok "Ventoy $_ver installed to $_dev"
+}
+
+cmd_update() {
+    _dev=${1:-}
+    [ -n "$_dev" ] || vs_die "usage: update DEV [--version VER]"
+    _ver=$(vs_release_resolve)
+    [ -n "$_ver" ] || vs_die "cannot resolve Ventoy release"
+    vs_ask "update Ventoy on $_dev to $_ver" || vs_die "cancelled"
+    vs_disk_op -u "$_dev" "$_ver"
+    vs_ok "Ventoy updated on $_dev"
+}
+
+cmd_iso() {
+    need_volume
+    _sub=${ARGS[0]:-table}
+    ARGS=("${ARGS[@]:1}")
+    case "$_sub" in
+        scan)
+            _hash=0
+            for _a in "${ARGS[@]}"; do [ "$_a" = "--hash" ] && _hash=1; done
+            if [ "$VS_JSON_OUT" = 1 ] || [ "$_hash" = 1 ]; then
+                vs_iso_scan "$_hash"
+            else
+                vs_iso_table
+            fi
+            ;;
+        table) vs_iso_table "${ARGS[0]:-}" ;;
+        hash) vs_iso_hash "${ARGS[@]}" ;;
+        verify) vs_iso_verify "${ARGS[@]}" ;;
+        dedupe)
+            _del=0
+            for _a in "${ARGS[@]}"; do [ "$_a" = "--delete" ] && _del=1; done
+            if [ "$_del" = 1 ]; then
+                vs_ask "delete duplicate ISOs (keeping shortest path)" || vs_die "cancelled"
+            fi
+            vs_iso_dedupe "$_del"
+            ;;
+        download)
+            [ "${#ARGS[@]}" -ge 1 ] || vs_die "usage: iso download URL [SHA256] [DEST]"
+            vs_iso_download "${ARGS[0]}" "${ARGS[1]:-}" "${ARGS[2]:-}"
+            ;;
+        catalog)
+            _apply=0
+            for _a in "${ARGS[@]}"; do [ "$_a" = "--apply" ] && _apply=1; done
+            VS_CATALOG_PATCH=$(vs_mktemp)
+            vs_iso_catalog
+            if [ "$_apply" = 1 ]; then
+                vs_volume_layout
+                vs_backup_json
+                vs_json merge "$VS_VENTOY_JSON" "$VS_CATALOG_PATCH" || vs_die "failed to merge catalog"
+                vs_ok "catalog applied to $(vs_relpath "$VS_VENTOY_JSON")"
+            fi
+            rm -f "$VS_CATALOG_PATCH"
+            ;;
+        info)
+            [ "${#ARGS[@]}" -ge 1 ] || vs_die "usage: iso info FILE... [--hash]"
+            _files=(); _h=""
+            for _a in "${ARGS[@]}"; do
+                if [ "$_a" = "--hash" ]; then _h=--hash; else _files+=("$VS_ROOT/${_a#/}"); fi
+            done
+            vs_probefile "${_files[@]}" $_h
+            ;;
+        *) vs_die "unknown iso subcommand: $_sub" ;;
+    esac
+}
+
+cmd_config() {
+    need_volume
+    _sub=${ARGS[0]:-list}
+    case "$_sub" in
+        list) vs_cfg_list ;;
+        get)  [ -n "${ARGS[1]:-}" ] || vs_die "usage: config get KEY"; vs_cfg_get "${ARGS[1]}" ;;
+        set)  [ -n "${ARGS[1]:-}" ] || vs_die "usage: config set KEY VALUE"; vs_cfg_set "${ARGS[1]}" "${ARGS[2]:-}" ;;
+        init) mkdir -p "$(dirname -- "$VS_CONFIG")"; [ -f "$VS_CONFIG" ] || : > "$VS_CONFIG"; vs_ok "config ready: $VS_CONFIG" ;;
+        validate) vs_json validate "$VS_VENTOY_JSON" ;;
+        diff) [ -n "${ARGS[1]:-}" ] || vs_die "usage: config diff FILE"; vs_json diff "$VS_VENTOY_JSON" "${ARGS[1]}" ;;
+        normalize) vs_backup_json; vs_json normalize "$VS_VENTOY_JSON" ;;
+        *) vs_die "unknown config subcommand: $_sub" ;;
+    esac
+}
+
+cmd_control() {
+    need_volume
+    _sub=${ARGS[0]:-list}
+    case "$_sub" in
+        list) vs_control_list ;;
+        keys) printf '%s\n' $VS_CONTROL_KEYS | sort ;;
+        get)  [ -n "${ARGS[1]:-}" ] || vs_die "usage: control get KEY"; vs_control_get "${ARGS[1]}" ;;
+        set)  [ -n "${ARGS[1]:-}" ] || vs_die "usage: control set KEY VALUE"; vs_control_set "${ARGS[1]}" "${ARGS[2]:-}" ;;
+        *) vs_die "unknown control subcommand: $_sub" ;;
+    esac
+}
+
+cmd_plugin() {
+    need_volume
+    _sub=${ARGS[0]:-list}
+    case "$_sub" in
+        list) vs_plugin_list ;;
+        enable)  [ -n "${ARGS[1]:-}" ] || vs_die "usage: plugin enable NAME"; vs_plugin_toggle "${ARGS[1]}" 1 ;;
+        disable) [ -n "${ARGS[1]:-}" ] || vs_die "usage: plugin disable NAME"; vs_plugin_toggle "${ARGS[1]}" 0 ;;
+        template) vs_volume_layout; [ -f "$VS_GRUB_CFG" ] || cp "$VS_TPL/ventoy_grub.cfg" "$VS_GRUB_CFG"; vs_ok "$(vs_relpath "$VS_GRUB_CFG")" ;;
+        *) vs_die "unknown plugin subcommand: $_sub" ;;
+    esac
+}
+
+cmd_theme() {
+    need_volume
+    _sub=${ARGS[0]:-list}
+    case "$_sub" in
+        list) vs_theme_list ;;
+        install)
+            [ -n "${ARGS[1]:-}" ] || vs_die "usage: theme install DIR [--set]"
+            _act=0; for _a in "${ARGS[@]:2}"; do [ "$_a" = "--set" ] && _act=1; done
+            vs_theme_install "${ARGS[1]}" "$_act"
+            ;;
+        set)
+            [ -n "${ARGS[1]:-}" ] || vs_die "usage: theme set NAME [--gfxmode X] [--display-mode M]"
+            _gfx=""; _mode=""
+            for ((i=2; i<${#ARGS[@]}; i++)); do
+                case "${ARGS[$i]}" in
+                    --gfxmode) _gfx=${ARGS[$((i+1))]:-}; ((i++)) ;;
+                    --display-mode) _mode=${ARGS[$((i+1))]:-}; ((i++)) ;;
+                esac
+            done
+            vs_theme_set "${ARGS[1]}" "$_gfx" "$_mode"
+            ;;
+        *) vs_die "unknown theme subcommand: $_sub" ;;
+    esac
+}
+
+cmd_persistence() {
+    need_volume
+    _sub=${ARGS[0]:-list}
+    case "$_sub" in
+        list) vs_persistence_list ;;
+        add)
+            [ "${#ARGS[@]}" -ge 3 ] || vs_die "usage: persistence add ISO SIZE_MB [LABEL]"
+            vs_persistence_add "${ARGS[1]}" "${ARGS[2]}" "${ARGS[3]:-}"
+            ;;
+        remove)
+            [ -n "${ARGS[1]:-}" ] || vs_die "usage: persistence remove ISO [--delete-file]"
+            _del=0; for _a in "${ARGS[@]:2}"; do [ "$_a" = "--delete-file" ] && _del=1; done
+            vs_persistence_remove "${ARGS[1]}" "$_del"
+            ;;
+        extend)
+            [ "${#ARGS[@]}" -ge 3 ] || vs_die "usage: persistence extend ISO EXTRA_MB"
+            vs_persistence_extend "${ARGS[1]}" "${ARGS[2]}"
+            ;;
+        *) vs_die "unknown persistence subcommand: $_sub" ;;
+    esac
+}
+
+case "$CMD" in
+    help|--help) cmd_help "${ARGS[0]:-}" ;;
+    version) printf 'ventoy-suite %s\n' "$VS_VERSION" ;;
+    status) need_volume; vs_report_status "$VS_JSON_OUT" ;;
+    diag) need_volume; vs_report_diag "$VS_JSON_OUT" ;;
+    inventory)
+        need_volume
+        _fmt=csv
+        for ((i=0;i<${#ARGS[@]};i++)); do
+            [ "${ARGS[$i]}" = "--format" ] && _fmt=${ARGS[$((i+1))]:-csv}
+        done
+        [ "$VS_JSON_OUT" = 1 ] && _fmt=json
+        VS_INV_JSON=$(vs_mktemp)
+        vs_report_inventory "$_fmt"
+        rm -f "$VS_INV_JSON"
+        ;;
+    list)
+        _vol=0; for _a in "${ARGS[@]}"; do [ "$_a" = "--volumes" ] && _vol=1; done
+        if [ "$_vol" = 1 ]; then vs_detect_roots; else vs_dev_list; fi
+        ;;
+    release)
+        _sub=${ARGS[0]:-list}
+        case "$_sub" in
+            list) vs_release_list "${ARGS[1]:-15}" ;;
+            latest) vs_release_latest ;;
+            fetch) [ -n "${ARGS[1]:-}" ] || vs_die "usage: release fetch VER"; vs_release_fetch "${ARGS[1]}" ;;
+            cached) vs_release_cached ;;
+            *) vs_die "unknown release subcommand: $_sub" ;;
+        esac
+        ;;
+    install) cmd_install "${ARGS[@]}" ;;
+    update) cmd_update "${ARGS[@]}" ;;
+    check)
+        _dev=${ARGS[0]:-}
+        [ -n "$_dev" ] || vs_die "usage: check DEV"
+        _ver=$(vs_release_resolve 2>/dev/null || true)
+        vs_dev_ventoy_info "$_dev" "$_ver"
+        ;;
+    mount)
+        _dev=${ARGS[0]:-}
+        [ -n "$_dev" ] || vs_die "usage: mount DEV"
+        _mnt=""
+        for ((i=1;i<${#ARGS[@]};i++)); do [ "${ARGS[$i]}" = "--mnt" ] && _mnt=${ARGS[$((i+1))]:-}; done
+        vs_dev_mount "$_dev" "$_mnt"
+        ;;
+    iso) cmd_iso ;;
+    config) cmd_config ;;
+    control) cmd_control ;;
+    plugin) cmd_plugin ;;
+    theme) cmd_theme ;;
+    persistence) cmd_persistence ;;
+    plugson)
+        _dev=${ARGS[0]:-}
+        _ver=$(vs_release_resolve)
+        _dir=$(vs_release_fetch "$_ver") || exit 1
+        [ -f "$_dir/VentoyPlugson.sh" ] || vs_die "VentoyPlugson.sh missing in $_ver"
+        vs_info "VentoyPlugson: http://127.0.0.1:24681"
+        if [ -n "$_dev" ]; then
+            (cd "$_dir" && vs_run bash VentoyPlugson.sh "$_dev")
+        else
+            need_volume
+            (cd "$_dir" && vs_run bash VentoyPlugson.sh "$VS_ROOT")
+        fi
+        ;;
+    pack)
+        _sub=${ARGS[0]:-install}
+        case "$_sub" in
+            install) bash "$VS_HOME/pack/install.sh" "${ARGS[@]:1}" ;;
+            build) bash "$VS_HOME/pack/build.sh" "${ARGS[@]:1}" ;;
+            validate) python3 "$VS_HOME/pack/validate.py" ;;
+            test) bash "$VS_HOME/pack/tests/run.sh" ;;
+            *) vs_die "unknown pack subcommand: $_sub" ;;
+        esac
+        ;;
+    qemu)
+        exec bash "$VS_HOME/qemu/run.sh" "${VS_QEMU_ARGS[@]}" "${ARGS[@]}"
+        ;;
+    *) vs_err "unknown command: $CMD"; usage; exit 1 ;;
+esac

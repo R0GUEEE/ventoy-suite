@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+qemu/results/
+qemu/fixtures/*.iso
+ventoy-boot-pack-*.tar.gz
+ventoy-boot-pack-*.zip
+ventoy-suite-*.tar.gz

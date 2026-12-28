@@ -1,0 +1,14 @@
+{
+  "control": [
+    { "VTOY_DEFAULT_MENU_MODE": "0" },
+    { "VTOY_FILT_DOT_UNDERSCORE_FILE": "1" },
+    { "VTOY_MENU_TIMEOUT": "10" }
+  ],
+  "theme": {
+    "gfxmode": "max",
+    "display_mode": "GUI"
+  },
+  "menu_tip": {
+    "tips": []
+  }
+}

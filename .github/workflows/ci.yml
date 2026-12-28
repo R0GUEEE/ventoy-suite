@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+      - name: Shell and Python syntax
+        run: |
+          set -e
+          for f in lib/*.sh; do sh -n "$f"; done
+          for f in bin/ventoy-suite pack/*.sh pack/tests/run.sh qemu/run.sh qemu/lib/qemu-*.sh qemu/tests/run.sh tests/run.sh scripts/package.sh; do bash -n "$f"; done
+          python3 -m compileall -q lib pack qemu tests
+          shellcheck -S error lib/*.sh bin/ventoy-suite pack/install.sh pack/build.sh pack/tests/run.sh qemu/run.sh qemu/lib/qemu-*.sh qemu/tests/run.sh scripts/package.sh
+      - name: Host toolkit tests
+        run: bash tests/run.sh
+      - name: Boot plugin pack tests
+        run: bash pack/tests/run.sh
+      - name: QEMU harness mock tests
+        run: bash qemu/tests/run.sh
+      - name: Build pack and tarball
+        run: |
+          bash pack/build.sh /tmp/ventoy-boot-pack-1.0.0.tar.gz
+          bash scripts/package.sh /tmp/ventoy-suite-1.0.0.tar.gz
+          bash bin/ventoy-suite --mock --out /tmp/vs-qemu-ci qemu all
+          bash bin/ventoy-suite --mock --out /tmp/vs-qemu-ci qemu report junit
