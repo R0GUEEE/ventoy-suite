@@ -1,5 +1,7 @@
 # ventoy-suite
 
+[![CI](https://github.com/R0GUEEE/ventoy-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/R0GUEEE/ventoy-suite/actions/workflows/ci.yml) [![Release](https://github.com/R0GUEEE/ventoy-suite/actions/workflows/release.yml/badge.svg)](https://github.com/R0GUEEE/ventoy-suite/actions/workflows/release.yml)
+
 Host-side command-line toolkit for managing [Ventoy](https://www.ventoy.net/) drives, ISO libraries, and `ventoy.json` plugins. POSIX sh core + Python 3 helpers; no runtime dependencies beyond `python3`, `curl`, `tar`, `sha256sum`, `bash` (Ventoy's own scripts require bash and root for disk writes).
 
 Version: 1.0.0 · Verified against Ventoy 1.1.19 (`ventoy-1.1.19-linux.tar.gz`).
@@ -146,6 +148,16 @@ ventoy-suite --mock qemu all             # synthetic images + stub QEMU (no root
 ```
 
 `qemu/lib/probe_image.py` inspects MBR/GPT headers, partition filesystem signatures and Ventoy's boot-code marker (`XXXXXXXXXXXXXXXXVT`) directly from a raw image with no loop mount. Mock mode uses `qemu/lib/mkimage.py` to build real MBR/GPT images so layout probing and assertions run anywhere.
+
+## CI and releases
+
+`ci.yml` runs on push, PR and manual dispatch, covering all three test suites, shellcheck, Python compile, pack/tarball builds and `--mock qemu all` + JUnit. To use a self-hosted runner, set repository variable `VENTOY_CI_RUNNER` (e.g. `self-hosted`) or dispatch with a `runner` input:
+
+```sh
+scripts/ci-dispatch.sh --runner self-hosted --wait 600
+```
+
+Tagging `v<version>` (or `scripts/release.sh`) triggers `release.yml`, which re-runs verification, builds `ventoy-suite-<ver>.tar.gz` and `ventoy-boot-pack-<ver>.tar.gz` (+ `.zip`), writes `SHA256SUMS`, and publishes a GitHub Release.
 
 ## Testing
 
